@@ -421,11 +421,9 @@ type approx struct {
 	pendingLen   int
 	days, months int
 	years        int
-	seconds      int64 // relative time since the last clock token
-	foldSeconds  int64 // relative time a later clock token overwrote the time of day of
-	dateSet      bool  // the day was named, explicitly or relatively
+	seconds      int64 // relative time since the last clock token, subtracted at the end
+	foldSeconds  int64 // relative time seen before a clock token; it moved the base date
 	yesterday    bool
-	today        bool
 	backIfFuture bool // "noon"/"tea" without a day mean the last one passed
 }
 
@@ -511,7 +509,6 @@ func (a *approx) word(w string) {
 			a.seconds += int64(n) * unitSeconds[u]
 			return
 		}
-		a.dateSet = true
 		return
 	}
 	if d := weekdayIndex(w); d >= 0 {
@@ -525,7 +522,6 @@ func (a *approx) word(w string) {
 			back = 7
 		}
 		a.days += back + 7*(n-1)
-		a.dateSet = true
 		return
 	}
 	switch w {
@@ -548,10 +544,7 @@ func (a *approx) word(w string) {
 	switch w {
 	case "yesterday":
 		a.yesterday = true
-		a.dateSet = true
-	case "today":
-		a.today = true
-		a.dateSet = true
+	case "today": // git's no-op: it leaves the clock at now's
 	case "midnight":
 		a.f.hour, a.f.min, a.f.sec = 0, 0, 0
 		a.setClock()
@@ -617,9 +610,6 @@ func (a *approx) result() time.Time {
 	base := now.Add(-time.Duration(a.foldSeconds) * time.Second)
 	year, month, day := base.Date()
 	hour, min, sec := base.Clock()
-	if f.year >= 0 || f.month >= 0 || f.day >= 0 {
-		a.dateSet = true
-	}
 	if f.month >= 0 {
 		// A month after now's without a year is last year's, as git's
 		// update_tm has it: named, loose or in a slash date, which the
