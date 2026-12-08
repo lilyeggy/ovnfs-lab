@@ -6,6 +6,27 @@ them `fix`).
 
 Machine: Apple M4 Pro, macOS 26.4.1, go 1.27.4, git 2.50.1 (Apple Git-155).
 
+## Scope — read this before the numbers
+
+**This is not a systematic, whole-system optimization.** It is four targeted
+experiments, each driven by a measurement on a path chosen because it looked
+hot. Coverage, measured rather than claimed:
+
+- **56 packages; 9 have any benchmark at all.** Before this work there were 13
+  benchmark functions; the new store/ignore/diff benchmarks bring the main
+  call paths under measurement, but `fuse`, `kfs`, `peer`, `smb`, `rules`,
+  `manifest`, `internal/clone`, `internal/search/{grep,walk,pattern}`,
+  `git/internal/{fetch,index,merge,object,refs}` and others have **none**.
+- The property tests cover P1–P3 (checkout) and two differential domains
+  (ignore parsing, date parsing). They are not a proof over the codebase.
+- The "100×" and "delete half" prompts are shown to be impossible on the
+  measured paths; that does not rule out an unmeasured path.
+
+Full-system verification done here: `go build ./...` and `go test ./...`.
+Full-system *performance* verification was not done and would need benchmarks
+for the unmeasured packages first. Treat every speedup below as scoped to the
+named benchmark, not as a product-wide improvement.
+
 ## Baseline
 
 | | |
