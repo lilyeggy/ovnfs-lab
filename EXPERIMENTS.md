@@ -395,3 +395,48 @@ is a multi-week project, not a single experiment.
   and must not touch the frozen lower.
 - `manifest/canonical_property_test.go` — 2,000 random locks pin the
   canonical JSON hash bytes (the second marshal is required, not redundant).
+
+## 7. Invariant evidence — empirical vs. proved
+
+### Strengthened empirical check
+
+The four checkout properties were raised from 200 to **2,000 random trees
+each** (8,000 trees total) and all passed:
+
+```
+TestCheckoutTransparency       PASS (2000 rounds, 211 s)
+TestCheckoutIsolation          PASS (2000 rounds, 221 s)
+TestCheckoutConvergence        PASS (2000 rounds, 154 s)
+TestCheckoutApplyIdempotent    PASS (2000 rounds, 169 s)  [P4, new]
+```
+
+P4 is new: applying the same checkout twice leaves the source byte-identical
+and reports no changes or conflicts on the second pass. This is the invariant
+that makes a retried agent `apply` safe. This is strong empirical evidence,
+**not** a formal proof — it samples from `randomTree`'s generator, not from
+all possible trees.
+
+### Actual proof by exhaustion (bounded domain)
+
+`checkout/compare_laws_test.go` enumerates **every** pair of leaf maps over a
+two-path, three-state domain (absent / regular file / symlink: 9 maps, 81
+ordered pairs) and proves by exhaustion that `compare` satisfies:
+
+- identity: `compare(m, m)` is empty
+- symmetry: `compare(a,b)` and `compare(b,a)` name the same paths with
+  inverse A/D statuses (M/T invert to themselves)
+- determinism: repeated calls return the same change list
+- directory-invisibility: a lone `ModeDir` leaf never produces a change
+
+That is a genuine formal statement — but only for that finite domain. It does
+not prove the general case, and I will not present it as such.
+
+### Why full formal proof is out of scope
+
+The product has 121k non-test lines spanning filesystems, four file protocols,
+an in-process git implementation, OS-specific watchers, and stateful daemons.
+A full formal proof would require a verified model of each protocol plus a
+refinement proof from Go code to the model — a research project, not an
+experiment. The honest deliverable is the bounded exhaustive proof above plus
+8,000-tree empirical evidence and the known-counterexample lists in sections 4
+and 6.

@@ -310,3 +310,60 @@ func TestCheckoutConvergence(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckoutApplyIdempotent is P4: applying the same checkout twice is a
+// no-op. After the first apply the source equals the checkout, so the second
+// apply's diff must be empty and its content hash must not change. This is
+// the invariant that makes an agent's retried `apply` safe.
+func TestCheckoutApplyIdempotent(t *testing.T) {
+	rng := rand.New(rand.NewSource(47))
+	for round := range *propertyRounds {
+		src := t.TempDir()
+		paths := randomTree(t, rng, src)
+		f := newFixture(t)
+		reply := f.newCheckout(src, "c")
+		name := reply.Checkout.Name
+		var s Session
+		if err := f.reg.Enter(name, &s); err != nil {
+			t.Fatal(err)
+		}
+		var files []string
+		for _, p := range paths {
+			if fi, err := os.Lstat(filepath.Join(src, p)); err == nil && fi.Mode().IsRegular() {
+				files = append(files, p)
+			}
+		}
+		if len(files) > 0 {
+			w, err := s.FS.Create("/" + files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Write([]byte("changed"))
+			w.Close()
+		}
+		if w, err := s.FS.Create("/added"); err != nil {
+			t.Fatal(err)
+		} else {
+			w.Write([]byte("added"))
+			w.Close()
+		}
+		s.Done()
+
+		first, err := f.reg.Apply(context.Background(), api.ApplyArgs{Checkout: name})
+		if err != nil {
+			t.Fatalf("round %d: first apply: %v", round, err)
+		}
+		afterFirst := walkOS(t, src)
+		second, err := f.reg.Apply(context.Background(), api.ApplyArgs{Checkout: name})
+		if err != nil {
+			t.Fatalf("round %d: second apply: %v", round, err)
+		}
+		if bad := diffTrees(afterFirst, walkOS(t, src)); len(bad) > 0 {
+			t.Fatalf("round %d: second apply changed the source:\n%s", round, strings.Join(bad, "\n"))
+		}
+		if len(second.Applied) != 0 || len(second.Conflicts) != 0 {
+			t.Fatalf("round %d: second apply reported %d changes, %d conflicts (first: %d changes)",
+				round, len(second.Applied), len(second.Conflicts), len(first.Applied))
+		}
+	}
+}
