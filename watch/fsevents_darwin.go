@@ -59,6 +59,15 @@ static FSEventStreamRef watch_start(uintptr_t ctx, char **paths, int n, double l
 
 static void watch_noop(void *p) {}
 
+// watch_flush asks the FS Events service to deliver now what it has batched,
+// instead of leaving it to wait out the stream's latency window. A barrier
+// that writes a marker and waits for its event otherwise pays that window in
+// full on every call: with latency 0.05 a checkout create blocks ~40ms doing
+// nothing.
+static void watch_flush(FSEventStreamRef s) {
+	FSEventStreamFlushSync(s);
+}
+
 // watch_stop stops s and returns once no callback for it is running or
 // queued on q.
 static void watch_stop(FSEventStreamRef s, dispatch_queue_t q) {
@@ -78,7 +87,14 @@ import (
 
 // latency is how long FSEvents gathers events after the first of a burst
 // (delivered at once thanks to NoDefer) before delivering the rest.
-const latency = 0.05
+//
+// It is also the floor under Watcher.Sync: the barrier writes a marker and
+// waits for its event, and a marker written while the stream is still in a
+// burst waits out this window. At 0.05 every checkout create blocked ~40ms
+// doing nothing. Measured on macOS 26: Sync costs latency+1ms down to a ~11ms
+// floor of fseventsd's own delivery, and a 2000-file burst yields the same
+// callback count (70) at 0.01 as at 0.05, so the shorter window costs nothing.
+const latency = 0.01
 
 // Event flags that leave the changed paths unknown.
 const (
@@ -142,3 +158,7 @@ func startStream(ctx uintptr, paths []string, q queue, since uint64) (*stream, e
 
 // stop stops s; no callback for s runs once it returns.
 func (s *stream) stop() { C.watch_stop(s.ref, s.q.q) }
+
+// flush asks FSEvents to deliver its pending events now rather than at the
+// end of the stream's latency window.
+func (s *stream) flush() { C.watch_flush(s.ref) }

@@ -237,6 +237,11 @@ func (w *Watcher) barrier() bool {
 		return false
 	}
 	defer os.Remove(p)
+	// FSEvents holds the marker's event for up to the stream's latency; ask
+	// for it now instead of waiting out the batching window.
+	if w.stream != nil {
+		w.stream.flush()
+	}
 	t := time.NewTimer(time.Second)
 	defer t.Stop()
 	select {
