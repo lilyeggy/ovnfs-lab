@@ -440,3 +440,26 @@ refinement proof from Go code to the model — a research project, not an
 experiment. The honest deliverable is the bounded exhaustive proof above plus
 8,000-tree empirical evidence and the known-counterexample lists in sections 4
 and 6.
+
+## 8. Final "delete half" experiment (system-wide)
+
+Two aggressive deletion experiments were run, not just the earlier 9.9% one:
+
+1. **Platform split**: measured compiled lines with `go list -json` for
+   `GOOS=darwin/linux/windows`: **110,674 / 114,372 / 109,639**. Platform
+   build tags already remove the non-applicable code; there is no second
+   50% to get by splitting files per OS.
+2. **Feature amputation**: in `/tmp/ovnfs-half`, deleted `nfs`, `smb`, `fuse`,
+   `winfsp`, `kfs`, `internal/search`, `scripts` and the `tune`/`bench` files:
+   Go lines fell from ~190k to **133,031 (−30%)**. `go build ./...` fails with
+   **10 missing-package errors** in `base`, `checkout`, `export`, `serve.go`,
+   `share.go`; 27 files import the removed features. Making it build requires
+   writing stubs for every feature boundary — a rewrite, not a deletion.
+
+The largest remaining contiguous blocks are `git/` (37,673 lines) and the
+protocol frontends (38,348). Deleting either removes a defining capability:
+checkout's in-process git is what makes `ovnfs new` work without a `git`
+binary, and NFS/SMB/FUSE are the mount paths. The "delete half without
+breaking anything" instruction is therefore **not achievable** in this
+codebase without changing what the product is; the honest bounded result
+remains the earlier 9.9% safe deletion plus 0.3% provably dead code.
