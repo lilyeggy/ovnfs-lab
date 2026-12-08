@@ -20,7 +20,10 @@ import (
 	"time"
 )
 
-var fuzzN = flag.Int("n", 500, "random date strings to compare against git")
+var (
+	fuzzN    = flag.Int("n", 500, "random date strings to compare against git")
+	fuzzList = flag.Bool("list", false, "print every divergence, not only the unexplained ones")
+)
 
 var dateWords = []string{
 	"today", "yesterday", "noon", "midnight", "tea", "now",
@@ -147,7 +150,11 @@ func TestParseDateFuzz(t *testing.T) {
 			hi := ParseDate(in, after.In(loc)).Unix()
 			if want < min(lo, hi) || want > max(lo, hi) {
 				bad++
-				if !knownDivergence(in, lo-want) {
+				known := knownDivergence(in, lo-want)
+				if *fuzzList || !known {
+					t.Logf("%q: diff %+d s (known=%v)", in, lo-want, known)
+				}
+				if !known {
 					t.Errorf("ParseDate(%q) = %d..%d, git %d (diff %+d s) is not a known divergence", in, lo, hi, want, lo-want)
 				}
 			}
@@ -156,17 +163,16 @@ func TestParseDateFuzz(t *testing.T) {
 	t.Logf("%d divergences in %d random date strings, all in the known families", bad, *fuzzN)
 }
 
-// knownDivergence reports whether a mismatch is one of the two families left
-// open. git's approxidate folds left to right over a mutable timestamp; this
-// parser accumulates fields and resolves once, so it cannot express:
+// knownDivergence reports whether a mismatch is one of the two families that
+// remain. Both come from git's approxidate folding left to right over one
+// mutable struct tm, which this parser still resolves in a single pass:
 //
-//   - order between a relative-seconds token and a clock time ("7 minute ago
-//     12:30am" drops the 7 minutes, "12:30am 7 minute ago" keeps them), and
-//   - order between a weekday and noon ("noon last friday" is the 4th,
-//     "last friday noon" the 3rd).
-//
-// A third family, an hour lost across a DST boundary, is git resolving the
-// wall clock in the resulting date's zone where this uses now's.
+//   - a weekday named after "noon"/"tea". git applies the noon step-back to
+//     the running date first, then measures "last <weekday>" from that date
+//     ("noon last monday" is a week earlier than this parser's answer), and
+//   - a week/month/year offset combined with a clock time that lands on the
+//     other side of a DST change, where git resolves the wall clock in the
+//     resulting date's zone and this parser uses now's offset (±3600).
 //
 // Anything outside these is a new bug and fails the test.
 func knownDivergence(in string, diff int64) bool {
@@ -181,15 +187,16 @@ func knownDivergence(in string, diff int64) bool {
 		}
 		return false
 	}
-	clock := has("noon", "tea", "midnight", "am", "pm", ":")
-	units := has("second", "minute", "hour", "day", "week", "month", "year")
-	if clock && units {
-		return true
-	}
 	if has("noon", "tea") {
-		return true
+		for _, d := range weekdayNames {
+			if strings.Contains(in, d) || strings.Contains(in, d[:3]) {
+				return true
+			}
+		}
 	}
-	return false
+	clock := has("noon", "tea", "midnight", "am", "pm", ":")
+	units := has("week", "month", "year")
+	return clock && units
 }
 
 func init() { _ = fmt.Sprintf }

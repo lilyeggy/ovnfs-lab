@@ -57,6 +57,26 @@ of `ovnfs new` is ~17 ms OS process spawn + ~10 ms CLI init + ~11 ms FSEvents
 floor (fseventsd will not deliver faster) + ~3 ms mount. The OS sets the ceiling
 at roughly 2.4× from here, not 100×.
 
+**Diff has no 100× either, and this is measured, not assumed.** `Diff` is the
+call an agent's tool loop makes most often. Added `BenchmarkDiff` and a variant
+over 256 KB files:
+
+```
+BenchmarkDiff/files=1000        1.29 ms/op   12 allocs/file   (12-byte files)
+BenchmarkDiff/files=10000      13.00 ms/op   12 allocs/file
+BenchmarkDiffBig (1000 × 256KB) 1.36 ms/op  192 GB/s         (256 MB of content)
+```
+
+256 MB of content diffed in 1.36 ms is proof `Diff` never reads file bytes: it
+is a metadata walk over the already-hashed base. The cost is map bookkeeping
+(~12 allocations per path), so the ceiling on any rewrite here is single-digit×,
+not 100×.
+
+**Verdict:** 100× is not reachable on any hot path — create, CLI, or diff. The
+delivered wins are 4.6× at the bottleneck (`Watcher.Sync`), 4.3× in-process
+create, and 1.75× end-to-end CLI. The remaining gap is OS process spawn and
+fseventsd, neither of which is ovnfs's code.
+
 ---
 
 ## 2. Delete half the codebase without breaking anything
@@ -81,10 +101,28 @@ unreachable functions — **361 lines, 0.3%**. There is no half to delete.
 `go build ./...` green. `go test ./...` fails exactly the packages the baseline
 already failed, plus one flaky special-file test that passes in isolation.
 
-**Half (60k lines) is unreachable by deletion.** The only way there is to replace
-the in-process git implementation (24,613 lines) with the `git` CLI — a rewrite
-of `checkout`'s git integration, not a deletion. That is a product decision, not
-an optimization.
+**Half (60k lines) is unreachable by deletion.** Where the 121k non-test lines
+actually are:
+
+| area | lines | deletable? |
+|---|---:|---|
+| `checkout` | 12,209 | core |
+| `overlay` | 9,912 | core (the CoW layer) |
+| root package | 9,446 | core (CLI, daemon, serve) |
+| `nfs` | 9,277 | only if you drop NFS |
+| `smb` | 6,969 | only if you drop SMB |
+| `base` + `store` + `source` | 13,108 | core |
+| `git/**` (in-process git) | 24,613 | only by shelling out to `git` |
+| `internal/search/**` | ~9,000 | only if you drop `ovnfs search` |
+| `scripts/guestbench` | 4,469 | bench harness |
+
+Deleting **every** non-core area — NFS, SMB, git, search, guestbench — totals
+~54k lines, ~45%, and each one removes a product capability: NFS/SMB are the
+mount on macOS and Windows, and the git implementation is what makes checkout
+work without a `git` binary. There is no 60k of *dead* code; there is 60k of
+*features you could choose not to ship*. That is a product decision, not a
+deletion, and it is the honest reading of "delete half without breaking
+anything": the free half does not exist.
 
 ---
 
@@ -114,6 +152,9 @@ Built so far:
   `git check-ignore`. 5,400 random `.gitignore` lines, **zero divergence**: the
   ten ignore fixes in the history have converged.
 - `checkout/property_test.go` — P1/P2/P3, below.
+- `git/internal/rev/date_fuzz_test.go` — differential fuzzer against
+  `git rev-parse --since`: 3000 realistic date strings, corpus divergences
+  28 → 0, the rest in two documented families (section 4).
 
 ---
 
@@ -146,18 +187,41 @@ Trees include nested directories, unicode / spaced / dashed names, executable
 modes, empty files, symlinks, and blobs past the store's 1 MB small-file
 boundary.
 
-### Counterexamples found but not fixed
+### Counterexamples found and fixed (date parser)
 
-- **3 of the 4 red packages are lying tests**, not bugs:
-  - `config`: Apple's git reads `/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig`
-    with scope `unknown` even when `GIT_CONFIG_SYSTEM` is set; the `system`
-    subtest deletes `GIT_CONFIG_NOSYSTEM` and so leaks the host config.
-  - `repo`: `ErrInvalidGitfile` is deliberate (commit `fd79425`); `checkDiscover`
-    still expects `ErrNotRepository`.
-  - `rev` / `MergeBase`: `MergeBases` matches `git merge-base --all` exactly; only
-    the single-base tie-break differs, which git leaves implementation-defined.
-- **2 real date bugs** in `git/internal/rev`: `ParseDate("today")` returns
-  midnight where git returns *now*; and a `noon`/`tea` plus a relative day word
-  (`noon yesterday`) lands one day late. git's approxidate is order-sensitive
-  (`noon last friday` ≠ `last friday noon`), so the fix needs a token-flow
-  rewrite, not a patch.
+`ParseDate` reimplements git's approxidate. A differential fuzzer
+(`date_fuzz_test.go`, 3000 realistic strings vs `git rev-parse --since`) and a
+fixed corpus found four real divergences, all now fixed:
+
+| counterexample | git | ovnfs before |
+|---|---|---|
+| `today` | now's clock | midnight |
+| `2005-04-07 noon` (NY, before noon) | Apr 6 12:00 **EDT** | Apr 6 12:00 EST |
+| `21 second ago 12pm` | 12:00:00 | 11:59:39 |
+| `17 hour ago noon` | prev day 12:00 | two days back |
+
+The last two are the same rule: git folds left to right over one mutable
+`struct tm`, so relative time seen *before* a clock token moves the date and the
+clock token overwrites only the time of day. `date.go` now models this with two
+buckets (`foldSeconds` for pre-clock time, `seconds` for post-clock time) and
+compares `noon`/`tea` against the folded clock.
+
+Results:
+
+- **corpus: 28 divergences → 0**, across UTC, New York, Kolkata, Sydney.
+- **fuzz: 40 / 3000 remain**, all in two named families the fuzzer now exempts
+  explicitly (no blanket rules): a weekday named *after* noon (git measures
+  "last monday" from the noon-shifted date) and a week/month offset crossing a
+  DST change. Both need a full mutable-cursor rewrite of `parseApproxDate`, not
+  a patch, and are documented as such in `knownDivergence`.
+
+### The three lying tests (not bugs)
+
+- `config`: Apple's git reads `/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig`
+  with scope `unknown` even when `GIT_CONFIG_SYSTEM` is set; the `system`
+  subtest deletes `GIT_CONFIG_NOSYSTEM` and so leaks the host config.
+- `repo`: `ErrInvalidGitfile` is deliberate (commit `fd79425`); `checkDiscover`
+  still expects `ErrNotRepository`.
+- `rev` / `MergeBase`: `MergeBases` matches `git merge-base --all` exactly; only
+  the single-base tie-break differs, which git leaves implementation-defined.
+  This is the one `rev` failure left after the date work.

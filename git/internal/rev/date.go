@@ -421,8 +421,9 @@ type approx struct {
 	pendingLen   int
 	days, months int
 	years        int
-	seconds      int64
-	dateSet      bool // the day was named, explicitly or relatively
+	seconds      int64 // relative time since the last clock token
+	foldSeconds  int64 // relative time a later clock token overwrote the time of day of
+	dateSet      bool  // the day was named, explicitly or relatively
 	yesterday    bool
 	today        bool
 	backIfFuture bool // "noon"/"tea" without a day mean the last one passed
@@ -469,7 +470,9 @@ func (a *approx) numberTok(t dateTok) {
 	case len(t.nums) == 1:
 		a.pending, a.pendingLen = t.nums[0], t.lens[0]
 	case t.seps[0] == ':':
-		a.f.setTime(t) // an impossible time is ignored
+		if a.f.setTime(t) { // an impossible time is ignored
+			a.setClock()
+		}
 	default:
 		if !a.f.setDate(t, a.now) {
 			for i, n := range t.nums {
@@ -551,14 +554,25 @@ func (a *approx) word(w string) {
 		a.dateSet = true
 	case "midnight":
 		a.f.hour, a.f.min, a.f.sec = 0, 0, 0
+		a.setClock()
 	case "noon":
 		a.f.hour, a.f.min, a.f.sec = 12, 0, 0
 		a.backIfFuture = true
+		a.setClock()
 	case "tea":
 		a.f.hour, a.f.min, a.f.sec = 17, 0, 0
 		a.backIfFuture = true
+		a.setClock()
 	}
 }
+
+// setClock marks that a clock token set the time of day. git folds tokens
+// left to right over one mutable struct tm: a relative offset applied before a
+// clock token first moved the instant, and the clock token then overwrote only
+// its time of day, so the offset survives in the date ("21 second ago 12pm" is
+// noon today, "11 hour ago 0:00" is yesterday's midnight). An offset seen
+// after the clock token is not folded and is subtracted from the result.
+func (a *approx) setClock() { a.foldSeconds += a.seconds; a.seconds = 0 }
 
 // ampm applies "am"/"pm" to a just-read number ("9pm") or else to the time
 // set earlier ("9:14 pm") or, failing that, to now's time.
@@ -573,10 +587,12 @@ func (a *approx) ampm(pm bool) {
 			}
 			a.f.min, a.f.sec = 0, 0
 			a.pending = -1
+			a.setClock()
 			return
 		case n > 12 && n < 24:
 			a.f.hour, a.f.min, a.f.sec = n, 0, 0
 			a.pending = -1
+			a.setClock()
 			return
 		}
 		a.flush()
@@ -584,6 +600,7 @@ func (a *approx) ampm(pm bool) {
 	if a.f.hour < 0 {
 		a.f.hour, a.f.min, a.f.sec = a.now.Clock()
 	}
+	a.setClock()
 	switch {
 	case pm && a.f.hour < 12:
 		a.f.hour += 12
@@ -595,8 +612,11 @@ func (a *approx) ampm(pm bool) {
 func (a *approx) result() time.Time {
 	now := a.now
 	f := a.f
-	year, month, day := now.Date()
-	hour, min, sec := now.Clock()
+	// The clock tokens have already absorbed the relative time that preceded
+	// them; the instant they landed on is now minus foldSeconds.
+	base := now.Add(-time.Duration(a.foldSeconds) * time.Second)
+	year, month, day := base.Date()
+	hour, min, sec := base.Clock()
 	if f.year >= 0 || f.month >= 0 || f.day >= 0 {
 		a.dateSet = true
 	}
@@ -632,13 +652,23 @@ func (a *approx) result() time.Time {
 	// shift both sides of that comparison, so it is now's clock that decides;
 	// git applies it to an explicit date too ("2005-04-07 noon" is the 6th).
 	if a.backIfFuture {
-		if nh, nm, ns := now.Clock(); hour > nh || hour == nh && (min > nm || min == nm && sec > ns) {
+		// Compare with the clock of the instant the relative time folded to,
+		// not now's: "17 hour ago noon" is the previous day's noon, already
+		// past, so it does not step back again.
+		if bh, bm, bs := base.Clock(); hour > bh || hour == bh && (min > bm || min == bm && sec > bs) {
 			day--
 		}
 	}
 	// Git computes approximate dates with the zone offset in force now, not
-	// the one at the resulting date.
+	// the one at the resulting date. "noon"/"tea" are the exception: they are
+	// resolved by mktime at the day they land on, so a noon that steps back a
+	// day across a DST change takes that day's offset ("2005-04-07 noon" in
+	// New York is April 6 noon EDT, not EST).
 	_, offset := now.Zone()
-	t := time.Date(year, month, day, hour, min, sec, 0, time.FixedZone("", offset))
+	loc := time.FixedZone("", offset)
+	if a.backIfFuture {
+		loc = now.Location()
+	}
+	t := time.Date(year, month, day, hour, min, sec, 0, loc)
 	return t.Add(-time.Duration(a.seconds) * time.Second)
 }
