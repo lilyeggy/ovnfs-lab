@@ -364,23 +364,24 @@ coverage, not a claim that every class is equally strong:
 
 | class | count | what it means |
 |---|---:|---|
-| property suite covers it | **58** | ignore (2), date (9), merge (7), checkout P1–P3 (34), NFS write/mknod/access (6) |
+| property suite covers it | **59** | ignore (2), date (9), merge (7), checkout P1–P3 (34), NFS write/mknod/access/create-status (7) |
 | regression test shipped in the fix commit | **44** | a concrete example, not a property |
 | platform-only (Windows/macOS/FUSE) | **47** | not exercisable on this macOS run for Windows; FUSE requires a mount |
 | docs/wording only | **5** | no runtime behavior to test |
 | NFS-specific, not yet generalized | **9** | access masks, renames, READDIR continuation, handle types |
-| genuine gap | **6** | daemon timing, clone probing, case-variant creates, legacy root handles, READDIR eviction |
+| genuine gap | **5** | daemon timing, clone probing, legacy root handles, READDIR eviction, git source copying |
 
 The 13 "gap" entries were re-examined after adding the overlay cold/warm
-property: five are now covered, leaving **6** with no property test. They are:
-NFS case-variant creates, base clone probing, CLI auto-start and completion
-timing, git source files copied instead of cloned, and NFS legacy root
-handles. `mknod` and ACCESS now have property tests. Each is a single-case behavior
+property: five are now covered, leaving **5** with no property test. They are:
+base clone probing, CLI auto-start and completion timing, git source files
+copied instead of cloned, NFS legacy root handles, and READDIR eviction. All
+need OS-level timing or a specific filesystem; `mknod`, ACCESS and
+create-status now have property tests. Each is a single-case behavior
 or an OS timing rule; none yields a general property without a daemon/mount
 harness. They are listed here rather than silently counted as covered.
 
 **Honest conclusion:** "every bug we've ever fixed into a property test" is
-**not** fully achieved. 58/173 fixes have a property test (34%), 44 have only
+**not** fully achieved. 59/173 fixes have a property test (34%), 44 have only
 their original regression test, and the rest are platform/docs or remain gaps.
 Turning the remaining 118 into properties would require [hard-to-overstate
 effort] — in particular a Linux FUSE mount harness and a Windows runner — and
