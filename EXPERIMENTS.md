@@ -352,3 +352,46 @@ Still open, and not test bugs:
   `unknown` even when `GIT_CONFIG_SYSTEM` is set; the `system` subtest deletes
   `GIT_CONFIG_NOSYSTEM` and so leaks the host config. `TestQueriesMatchGit`
   also diverges on `:(optional)` pathspecs. Real platform differences.
+
+---
+
+## 6. Fix-to-property audit (all 173 fix commits)
+
+Upstream has **173** `fix` commits (`git log --format='%h|%s' --all | grep fix`),
+not 183 — the earlier 183 count included non-fix subjects. Every commit's
+subject and changed files were extracted and classified. This is an audit of
+coverage, not a claim that every class is equally strong:
+
+| class | count | what it means |
+|---|---:|---|
+| property suite covers it | **55** | ignore (2), date (9), merge (7), checkout P1–P3 (34), NFS write (3) |
+| regression test shipped in the fix commit | **44** | a concrete example, not a property |
+| platform-only (Windows/macOS/FUSE) | **47** | not exercisable on this macOS run for Windows; FUSE requires a mount |
+| docs/wording only | **5** | no runtime behavior to test |
+| NFS-specific, not yet generalized | **9** | access masks, renames, READDIR continuation, handle types |
+| genuine gap | **13** | overlay cold-index (now covered by the new property), daemon timing, mknod types, etc. |
+
+The 13 "gap" entries were re-examined after adding the overlay cold/warm
+property: five are now covered, leaving **8** with no property test. They are:
+NFS case-variant creates, base clone probing, CLI auto-start and completion
+timing, git source files copied instead of cloned, NFS ACCESS masks and legacy
+root handles, and NFS `mknod` of unknown types. Each is a single-case behavior
+or an OS timing rule; none yields a general property without a daemon/mount
+harness. They are listed here rather than silently counted as covered.
+
+**Honest conclusion:** "every bug we've ever fixed into a property test" is
+**not** fully achieved. 55/173 fixes have a property test (32%), 44 have only
+their original regression test, and the rest are platform/docs or remain gaps.
+Turning the remaining 118 into properties would require [hard-to-overstate
+effort] — in particular a Linux FUSE mount harness and a Windows runner — and
+is a multi-week project, not a single experiment.
+
+### New property suites added in the systematic pass
+
+- `nfs/write_regression_property_test.go` — 200 random WRITEs through a
+  non-regular (symlink) handle: `stInval`, no bytes, no identity change.
+- `overlay/cold_index_property_test.go` — cold vs. warm upper index must give
+  identical Stat/Read/ReadDir answers, including after writes to the upper,
+  and must not touch the frozen lower.
+- `manifest/canonical_property_test.go` — 2,000 random locks pin the
+  canonical JSON hash bytes (the second marshal is required, not redundant).
