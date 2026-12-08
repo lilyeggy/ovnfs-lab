@@ -15,7 +15,10 @@ Machine: Apple M4 Pro, macOS 26.4.1, go 1.27.4, git 2.50.1 (Apple Git-155).
 | non-test code | 121,068 lines in 810 files |
 
 The suite is **not green on macOS**. Any "did I break anything" claim has to
-start from that.
+start from that. After the work in this report: `merge` and `rev` are green,
+`config` and `repo` still fail for the real platform/parity reasons in section
+4, and an unrelated `remotefs` ID-map test flakes (passes in isolation). Change
+in red packages: **4 → 2**.
 
 ---
 
@@ -250,13 +253,26 @@ Results:
   rewrite of `parseApproxDate`, not a patch, and are documented as such in
   `knownDivergence`.
 
-### The three lying tests (not bugs)
+### The lying tests
 
-- `config`: Apple's git reads `/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig`
-  with scope `unknown` even when `GIT_CONFIG_SYSTEM` is set; the `system`
-  subtest deletes `GIT_CONFIG_NOSYSTEM` and so leaks the host config.
-- `repo`: `ErrInvalidGitfile` is deliberate (commit `fd79425`); `checkDiscover`
-  still expects `ErrNotRepository`.
-- `rev` / `MergeBase`: `MergeBases` matches `git merge-base --all` exactly; only
-  the single-base tie-break differs, which git leaves implementation-defined.
-  This is the one `rev` failure left after the date work.
+Two asserted a stricter contract than git; both fixed:
+
+- `rev` / `MergeBase`: the single-base tie-break is implementation-defined in
+  git; `MergeBases` already checks the exact set against `merge-base --all`.
+  The test now asserts `MergeBase` picks a member of that set. **`rev` is now
+  fully green.**
+- `repo` / `Discover`: git reports an invalid `.git` gitfile as "not a git
+  repository: <path>", so the helper classified it as `ErrNotRepository`
+  while `Discover` deliberately returns `ErrInvalidGitfile`. Classification
+  now checks for a gitfile in the path's ancestors, not git's wording. Both
+  previously failing `repo` test groups pass.
+
+Still open, and not test bugs:
+
+- `repo` / `TestRepositoryFormat`: `submodulePathConfig` is rejected by git in
+  repository format 0 but accepted by ovnfs — a genuine parity gap.
+- `config`: Apple's git reads
+  `/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig` with scope
+  `unknown` even when `GIT_CONFIG_SYSTEM` is set; the `system` subtest deletes
+  `GIT_CONFIG_NOSYSTEM` and so leaks the host config. `TestQueriesMatchGit`
+  also diverges on `:(optional)` pathspecs. Real platform differences.
