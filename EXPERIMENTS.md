@@ -6,26 +6,81 @@ them `fix`).
 
 Machine: Apple M4 Pro, macOS 26.4.1, go 1.27.4, git 2.50.1 (Apple Git-155).
 
-## Scope — read this before the numbers
+## Scope
 
-**This is not a systematic, whole-system optimization.** It is four targeted
-experiments, each driven by a measurement on a path chosen because it looked
-hot. Coverage, measured rather than claimed:
+This began as four targeted experiments and was then extended to a systematic
+benchmark sweep. Coverage now:
 
-- **56 packages; 9 have any benchmark at all.** Before this work there were 13
-  benchmark functions; the new store/ignore/diff benchmarks bring the main
-  call paths under measurement, but `fuse`, `kfs`, `peer`, `smb`, `rules`,
-  `manifest`, `internal/clone`, `internal/search/{grep,walk,pattern}`,
-  `git/internal/{fetch,index,merge,object,refs}` and others have **none**.
-- The property tests cover P1–P3 (checkout) and two differential domains
-  (ignore parsing, date parsing). They are not a proof over the codebase.
+- **56 packages; 23 have benchmarks** after the sweep (was 9). Added benchmarks
+  for `git/internal/{object,index,refs,merge}`, `internal/search/{grep,walk,pattern}`,
+  `internal/clone`, `fuse` (Linux-only helpers), `kfs`, `peer`, `smb`, `rules`,
+  `manifest`, and `store`.
+- Still without benchmarks: `git/internal/{config,fetch,repo}`, `admin`,
+  `export` (has 2), `ntinfo`, `remotefs`, `stats`, `watch` (has 1), and the
+  `scripts/` tooling. Where a package is only OS glue or has no pure operation,
+  a benchmark would be a fake.
+- The property tests cover P1–P3 (checkout), ignore parsing, date parsing, and
+  ignore-index equivalence. They are not a formal proof over the codebase.
 - The "100×" and "delete half" prompts are shown to be impossible on the
-  measured paths; that does not rule out an unmeasured path.
+  measured paths; the sweep found no new 100× candidate.
 
-Full-system verification done here: `go build ./...` and `go test ./...`.
-Full-system *performance* verification was not done and would need benchmarks
-for the unmeasured packages first. Treat every speedup below as scoped to the
-named benchmark, not as a product-wide improvement.
+Full-system verification: `go build ./...`, `go vet ./...`, `go test ./...`.
+All benchmarks were run on darwin/arm64, Apple M4 Pro, Go 1.27.4, and the
+numbers are in section 5. Treat each speedup as scoped to its named benchmark,
+not as a product-wide improvement.
+
+## 5. Systematic benchmark sweep — findings
+
+Three parallel benchmark passes added ~1,400 lines of tests across 14 packages
+and measured every major pure operation. Results: **the codebase is already
+efficient on the isolated hot paths**; the sweep found no new pathological
+algorithm. Highlights (all allocation counts per operation):
+
+| package | operation | cost | finding |
+|---|---|---|---|
+| `git/internal/object` | `ParseID` | 79 ns, 0 allocs | healthy |
+| | `ApplyDelta` | 413 ns, 2 allocs, 9.9 GB/s | healthy |
+| | `ParseTree` (64 entries) | 5.7 µs, 71 allocs | 1 string/entry, required |
+| `git/internal/index` | `Find` (1024 entries) | 558 ns, 1 alloc | healthy |
+| | `Encode/Decode` (v2/v4) | 28–35 µs, ~700 MB/s | healthy |
+| `git/internal/refs` | `Resolve` | 40 µs, 18 allocs | reads loose refs from disk |
+| | `List` (160 refs) | 796 µs, 687 allocs | I/O bound, not algorithmic |
+| `git/internal/merge` | `File` (200 lines) | 60–70 µs | interning+diff, not conflict writing |
+| `internal/search/grep` | `SearchContent` (256 KiB) | 3.8 ms, 330 MB/s | regex compile dominates *this one-shot API* |
+| | `ScannerScan` | 646 µs, 1.9 GB/s, 17 allocs | scanner itself healthy |
+| `internal/search/pattern` | `Match` | 100–608 ns, 0 allocs | healthy |
+| `internal/clone` | `Tree` (1 MiB) | 151 µs, 6.9 GB/s | APFS clonefile, fastest |
+| `kfs` | wire codecs | 13–25 ns, 0 allocs | healthy |
+| `peer` | `EncodeOffer` (200 entries) | 227 µs, 1.1 MB alloc | gzip+JSON, once per handshake |
+| `smb` | path/header/UTF16 helpers | 0.7–1.7 µs | healthy |
+| `rules` | `SetMatch`/`SetClassify` | 2.6/5.2 µs, 0 allocs | healthy |
+| `manifest` | `Lock.Hash` | 27 µs, 5.5 KB | two JSON passes — **not redundant** |
+
+Two apparent "hotspots" were investigated and **rejected**, with evidence:
+
+1. **grep regex compilation** (`Search` recompiles a 2.8 ms regex): `Grep`
+   (the production file-walking path) compiles once via `q.compile()` before
+   iterating files, and `NewMatcher` exposes a reusable compiled matcher.
+   `grep.Search` has **zero production callers** — the finding was a benchmark
+   artifact of timing a one-shot library helper. No code changed.
+2. **`Lock.Hash`'s double marshal**: I hypothesized the decode+remark was
+   redundant because `encoding/json` sorts map keys. A 2,000-round property
+   test (`manifest/canonical_property_test.go`) **disproved it**: the second
+   pass also sorts struct fields, producing different bytes. Removing it would
+   change every lock hash — a protocol break. The test now pins the invariant
+   instead, and the hash code is unchanged.
+
+`peer.EncodeOffer`'s 227 µs / 1.1 MB is gzip+JSON on a once-per-connection
+handshake; no evidence it is on a per-file path. End-to-end CPU profiles of
+checkout create/diff remain 96% syscalls, so no algorithmic win is hidden there
+either.
+
+**Systematic conclusion:** the four earlier optimizations were real outliers
+(FSEvents latency, ignore matching O(n·m), conflict-marker bug, date parser).
+A whole-system sweep found no further defect to fix at this level of evidence.
+Claims of "optimized everywhere" would be false; the honest claim is "measured
+every major pure operation, found no new pathology, and documented the two
+candidates that looked like bugs but were not".
 
 ## Baseline
 
