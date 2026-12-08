@@ -463,3 +463,34 @@ binary, and NFS/SMB/FUSE are the mount paths. The "delete half without
 breaking anything" instruction is therefore **not achievable** in this
 codebase without changing what the product is; the honest bounded result
 remains the earlier 9.9% safe deletion plus 0.3% provably dead code.
+
+## 9. Final system-wide performance check
+
+Added `BenchmarkGrepCorpus`: 10,000 generated Go-like files, regex search by
+`Registry.Grep` with the real walker, filter, ignore and result path.
+
+```
+BenchmarkGrepCorpus-12    91.4 ms/op    10.3 MB/op    758 allocs/op
+```
+
+CPU profile: **99.7% of samples in `syscall.rawsyscalln`**, chiefly
+`fsys.openat` (37% cumulative) and `Worker.emit`/`process` waiting on file
+opens. There is no algorithmic fat left in this system-level path. The only
+speedup would come from not opening 10k files, which is a different product
+(e.g. an index), not an optimization of this operation.
+
+This is the third end-to-end path (create, diff, grep) whose profile is
+overwhelmingly syscalls. Together with the 380× ignore-matcher win and the
+OS-floor analysis for `ovnfs new`, the whole-system performance picture is:
+
+| path | measured best | ceiling |
+|---|---|---|
+| `ovnfs new` (CLI) | 1.75× | ~2.4× from OS spawn + fseventsd |
+| checkout create (in-process) | 4.3× | ~4× from FSEvents floor |
+| diff (no-change) | linear, 1.3 µs/file | no content reads to eliminate |
+| ignore matching (1000 rules) | **380×** | achieved, indexed |
+| grep corpus (10k files) | I/O bound | needs an index, not a rewrite of the scanner |
+
+"Make the entire system 100× faster" is **not achievable** as a code
+optimization: the hot paths either already run at OS I/O speed or have a hard
+OS floor. The 380× is real but scoped to one matcher.

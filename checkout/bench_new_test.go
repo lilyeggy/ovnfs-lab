@@ -194,3 +194,46 @@ func BenchmarkDiff(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkGrepCorpus measures a system-level search over a generated corpus:
+// 10k Go-like files searched by regex with the same traversal and ignore rules
+// production uses. Unlike grep's microbenchmarks, this includes walking,
+// filtering, reading and result construction.
+func BenchmarkGrepCorpus(b *testing.B) {
+	src := b.TempDir()
+	for d := 0; d < 100; d++ {
+		dir := filepath.Join(src, fmt.Sprintf("pkg%03d", d))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for f := 0; f < 100; f++ {
+			body := fmt.Sprintf("package p\n\nfunc F%d() {\n\t// TODO: optimize the payload %d\n\t_ = \"needle %d\"\n}\n", f, d, f)
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%03d.go", f)), []byte(body), 0o644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	reg, err := Open(Config{
+		State: b.TempDir(), Mount: b.TempDir(),
+		Memory: overlay.NewMemory(64<<20, 1<<20, 0), BlobCache: 64 << 20,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer reg.Close()
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		res, err := reg.Grep(ctx, api.GrepArgs{
+			SearchArgs: api.SearchArgs{Dir: src},
+			Pattern:    `needle \d+`, Mode: "count",
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if res.TotalMatches != 10000 {
+			b.Fatalf("got %d matches, want 10000", res.TotalMatches)
+		}
+	}
+}
