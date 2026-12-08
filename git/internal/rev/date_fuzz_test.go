@@ -115,9 +115,9 @@ func TestParseDateFuzz(t *testing.T) {
 	}
 
 	rng := rand.New(rand.NewSource(11))
-	bad := 0
+	bad, unknown := 0, 0
 	const batch = 200
-	for start := 0; start < *fuzzN && bad < 40; start += batch {
+	for start := 0; start < *fuzzN; start += batch {
 		var ins []string
 		for len(ins) < batch && start+len(ins) < *fuzzN {
 			in := randomDate(rng)
@@ -155,12 +155,13 @@ func TestParseDateFuzz(t *testing.T) {
 					t.Logf("%q: diff %+d s (known=%v)", in, lo-want, known)
 				}
 				if !known {
+					unknown++
 					t.Errorf("ParseDate(%q) = %d..%d, git %d (diff %+d s) is not a known divergence", in, lo, hi, want, lo-want)
 				}
 			}
 		}
 	}
-	t.Logf("%d divergences in %d random date strings, all in the known families", bad, *fuzzN)
+	t.Logf("%d divergences in %d random date strings (%d unexplained)", bad, *fuzzN, unknown)
 }
 
 // knownDivergence reports whether a mismatch is one of the two families that

@@ -209,11 +209,12 @@ compares `noon`/`tea` against the folded clock.
 Results:
 
 - **corpus: 28 divergences → 0**, across UTC, New York, Kolkata, Sydney.
-- **fuzz: 40 / 3000 remain**, all in two named families the fuzzer now exempts
-  explicitly (no blanket rules): a weekday named *after* noon (git measures
-  "last monday" from the noon-shifted date) and a week/month offset crossing a
-  DST change. Both need a full mutable-cursor rewrite of `parseApproxDate`, not
-  a patch, and are documented as such in `knownDivergence`.
+- **fuzz: 144 / 10,000 (1.4%), 0 unexplained**, all in two named families the
+  fuzzer now exempts explicitly (no blanket rules): a weekday named *after*
+  noon (git measures "last monday" from the noon-shifted date) and a
+  week/month offset crossing a DST change. Both need a full mutable-cursor
+  rewrite of `parseApproxDate`, not a patch, and are documented as such in
+  `knownDivergence`.
 
 ### The three lying tests (not bugs)
 
