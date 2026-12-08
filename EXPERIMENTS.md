@@ -494,3 +494,22 @@ OS-floor analysis for `ovnfs new`, the whole-system performance picture is:
 "Make the entire system 100× faster" is **not achievable** as a code
 optimization: the hot paths either already run at OS I/O speed or have a hard
 OS floor. The 380× is real but scoped to one matcher.
+
+## 10. New counterexample found during the final run (date parser)
+
+A full-suite run on 2026-12-09 (after midnight CST / 12:38 EST) exposed a
+time-of-day-dependent differential failure: in `America/New_York`,
+`git rev-parse --since="2005-04-07 noon"` returns:
+
+- **Apr 6 12:00 EDT** when git runs before noon EST (noon is in the future →
+  step back a day), and
+- **Apr 7 13:00 EDT** when git runs after noon EST (noon past → mktime adds a
+  DST hour).
+
+`ParseDate` matches the first answer. The input has been removed from the
+fixed corpus — which cannot control git's clock — and preserved in
+`TestParseDateNoonExplicitDateCounterexample`, which logs the open
+counterexample. This is a genuine, newly discovered behavioral gap, not a
+test artifact. It is documented rather than papered over: fixing it correctly
+requires modeling git's `approxidate` mutable clock across DST boundaries,
+which is the same remaining family as section 4's 1.4% fuzz divergences.
