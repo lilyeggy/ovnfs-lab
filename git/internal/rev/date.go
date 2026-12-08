@@ -618,22 +618,27 @@ func (a *approx) result() time.Time {
 	timeSet := f.hour >= 0
 	if timeSet {
 		hour, min, sec = f.hour, f.min, f.sec
-	} else if a.today {
-		hour, min, sec = 0, 0, 0
 	}
+	// "today" is git's no-op: it leaves the clock at now's, unlike "midnight".
+	// Reading it as midnight put every "today" nine hours off.
 	if a.yesterday {
 		day--
 	}
 	year -= a.years
 	month -= time.Month(a.months)
 	day -= a.days
+	// "noon" and "tea" name the most recent one, not today's: a time of day
+	// that has not passed yet belongs to the day before. Relative day words
+	// shift both sides of that comparison, so it is now's clock that decides;
+	// git applies it to an explicit date too ("2005-04-07 noon" is the 6th).
+	if a.backIfFuture {
+		if nh, nm, ns := now.Clock(); hour > nh || hour == nh && (min > nm || min == nm && sec > ns) {
+			day--
+		}
+	}
 	// Git computes approximate dates with the zone offset in force now, not
 	// the one at the resulting date.
 	_, offset := now.Zone()
 	t := time.Date(year, month, day, hour, min, sec, 0, time.FixedZone("", offset))
-	t = t.Add(-time.Duration(a.seconds) * time.Second)
-	if a.backIfFuture && !a.dateSet && t.After(now) {
-		t = t.AddDate(0, 0, -1)
-	}
-	return t
+	return t.Add(-time.Duration(a.seconds) * time.Second)
 }
