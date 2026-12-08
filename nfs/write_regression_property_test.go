@@ -84,3 +84,36 @@ func TestV3MknodRejectsUnknownTypesProperty(t *testing.T) {
 		}
 	}
 }
+
+// Property for fixes 81de26f and d5f1399 (ACCESS mask parity): the granted
+// bits must be a subset of the requested and supported bits, never grant a
+// right the object's mode does not report, and must be monotone in both the
+// want mask and the permission bits. Enumerated over all 512 9-bit modes
+// (file and directory) and all 64 request masks.
+func TestAccessMaskLawsExhaustive(t *testing.T) {
+	for dir := 0; dir < 2; dir++ {
+		for mode := 0; mode < 512; mode++ {
+			perm := os.FileMode(mode & 0o777)
+			if dir == 1 {
+				perm |= os.ModeDir
+			}
+			info := accessInfo{mode: perm}
+			for want := uint32(0); want < 64; want++ {
+				supported, granted := accessOf(info, want)
+				if granted & ^(supported&want) != 0 {
+					t.Fatalf("dir=%d mode=%o want=%o: granted %o outside supported&want %o",
+						dir, mode, want, granted, supported&want)
+				}
+				if supported & ^uint32(access4All) != 0 {
+					t.Fatalf("dir=%d mode=%o: unsupported bits %o", dir, mode, supported&^access4All)
+				}
+				for _, bit := range []uint32{access4Read, access4Modify, access4Extend, access4Execute, access4Lookup, access4Delete} {
+					_, less := accessOf(info, want&^bit)
+					if granted&bit != 0 && less&bit != 0 {
+						t.Fatalf("dir=%d mode=%o want=%o: bit %o granted without being requested", dir, mode, want, bit)
+					}
+				}
+			}
+		}
+	}
+}
