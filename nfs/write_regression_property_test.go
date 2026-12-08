@@ -8,6 +8,7 @@ package nfs
 // offsets and payloads.
 
 import (
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -112,6 +113,40 @@ func TestAccessMaskLawsExhaustive(t *testing.T) {
 					if granted&bit != 0 && less&bit != 0 {
 						t.Fatalf("dir=%d mode=%o want=%o: bit %o granted without being requested", dir, mode, want, bit)
 					}
+				}
+			}
+		}
+	}
+}
+
+// Property for fix 1c62200: a backend that refuses a name with EEXIST while
+// LOOKUP cannot find it must be reported as INVAL (so clients stop retrying),
+// not EXIST. If the name really exists, EXIST must be preserved. Enumerated
+// over every error class and both lookup outcomes.
+func TestCreateStatusCaseVariantProperty(t *testing.T) {
+	fs := newTestFS(t)
+	fs.write(t, "exists", "x")
+	s := &Server{FS: fs}
+	errs := []error{
+		os.ErrExist,
+		fmt.Errorf("create: %w", os.ErrExist),
+		&os.LinkError{Op: "create", Old: "x", New: "x", Err: os.ErrExist},
+		os.ErrPermission,
+		os.ErrNotExist,
+		nil,
+	}
+	for _, err := range errs {
+		for _, p := range []string{"exists", "missing"} {
+			got := s.createStatus(p, err)
+			if err == nil && got != stOK {
+				t.Errorf("p=%q err=nil: got %d, want OK", p, got)
+			}
+			if errors.Is(err, os.ErrExist) {
+				if p == "missing" && got != stInval {
+					t.Errorf("p=%q err=%v: got %d, want INVAL", p, err, got)
+				}
+				if p == "exists" && got != stExist {
+					t.Errorf("p=%q err=%v: got %d, want EXIST", p, err, got)
 				}
 			}
 		}
