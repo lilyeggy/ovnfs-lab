@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stencil-hq/ovnfs/api"
@@ -115,6 +116,52 @@ func BenchmarkDiffBig(b *testing.B) {
 		if _, err := reg.Diff(ctx, api.DiffArgs{Checkout: "d"}); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkNewManyIgnoreRules captures a monorepo-sized tree (10k files) whose
+// .gitignore holds 1000 rules. The ignore matcher runs once per path, so this
+// is where an O(paths x patterns) matcher shows up end to end.
+func BenchmarkNewManyIgnoreRules(b *testing.B) {
+	src := b.TempDir()
+	buildTree(b, src, 100, 100)
+	var pats []string
+	for i := 0; i < 1000; i++ {
+		switch i % 4 {
+		case 0:
+			pats = append(pats, fmt.Sprintf("build%d/", i))
+		case 1:
+			pats = append(pats, fmt.Sprintf("*.gen%d", i))
+		case 2:
+			pats = append(pats, fmt.Sprintf("/vendor/%d/", i))
+		default:
+			pats = append(pats, fmt.Sprintf("tmp%d.log", i))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(src, ".gitignore"), []byte(strings.Join(pats, "\n")+"\n"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	reg, err := Open(Config{
+		State: b.TempDir(), Mount: b.TempDir(),
+		Memory: overlay.NewMemory(64<<20, 1<<20, 0), BlobCache: 64 << 20,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer reg.Close()
+	ctx := context.Background()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		name := fmt.Sprintf("n%d", i)
+		if _, err := reg.New(ctx, api.NewArgs{Dir: src, Name: name}); err != nil {
+			b.Fatal(err)
+		}
+		b.StopTimer()
+		if err := reg.Rm(ctx, api.RmArgs{Checkout: name}); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
 	}
 }
 

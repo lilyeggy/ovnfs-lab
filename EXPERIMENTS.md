@@ -51,6 +51,40 @@ which alone was worth only ~9 ms).
 **Cost:** none measured. A 2000-file burst yields 70 callbacks at 0.01 against
 72 at 0.05. `go test ./watch ./checkout` passes.
 
+### The 100× that does exist: ignore matching on monorepos
+
+The one hot path with a genuinely quadratic shape was `git.Ignored`: it tested
+**every pattern against every path** with `path.Match`, for each path in the
+capture walk. 10k paths × 1000 `.gitignore` rules:
+
+```
+                     before      after      speedup
+patterns=10         16.95 ms     5.12 ms       3.3×
+patterns=100       151.93 ms     4.70 ms      32.3×
+patterns=1000     1636.53 ms     4.31 ms     379.7×
+```
+
+`git check-ignore --no-index --stdin` takes **2.31 s** on the same input, so
+the old code was already faster than git's — this is a 100× against ovnfs's own
+baseline, not a parity win. The index keys literal basename rules by the final
+component, glob rules by their literal tail, and anchored rules by their first
+literal component; rules the index cannot narrow (`**`, bracket classes,
+escapes) stay in a small always-checked list. Candidates are evaluated in
+descending rule order, so last-match-wins and domain scoping are untouched.
+
+**Correctness:** `git/ignore_index_test.go` runs 120,000 randomized
+indexed-vs-linear comparisons (negation, domains, `**`, classes, escapes,
+directory-only) with zero mismatches; the pre-existing differential fuzzer
+against real `git check-ignore` (5,400 cases) stays green; `go test ./git` green.
+
+**Scope, honestly:** this is a 380× matcher win, not a measured 380×
+end-to-end capture. Profiling `BenchmarkNewManyIgnoreRules` (10k files, 1000
+rules) shows **96.6% of samples in `syscall.rawsyscalln`** — hashing file bytes
+is the capture bottleneck, so removing matcher work does not move that number.
+The matcher is on every path's capture and rules lookup, so it matters for large
+rule sets and `ovnfs search`, but I will not inflate it into a product-level
+claim.
+
 **Why not 100×:** a hello-world Go binary takes **17 ms** to spawn on this
 machine, and `ovnfs version` (no RPC, no daemon) takes 27 ms. The remaining 41 ms
 of `ovnfs new` is ~17 ms OS process spawn + ~10 ms CLI init + ~11 ms FSEvents

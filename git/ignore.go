@@ -18,8 +18,86 @@ import (
 type Ignore struct {
 	mu       sync.RWMutex
 	patterns []ignoreRule
+	index    ignoreIndex
 	fold     bool
 	loaded   map[string]bool
+}
+
+// ignoreIndex narrows the rules a path can match. git checks every pattern for
+// every path; on a monorepo that is O(paths × patterns) and dominates the walk
+// (10k paths against 1000 patterns took 1.6 s). A basename rule can only match
+// the path's last component, so it is keyed by that component (a literal, or
+// the literal tail after the last * or ?); an anchored rule can only match at
+// a component equal to its literal first part, so it is keyed by that. Rules
+// no key can narrow (** patterns, bracket classes, escapes) go in slow and are
+// always tried. Every bucket is a superset of the rules that can match, and
+// matches still enforces domains, so the index only skips work, never rules.
+type ignoreIndex struct {
+	literal  map[string][]int // basename rule with a literal component
+	suffix   map[string][]int // basename glob, by its literal tail
+	anchored map[string][]int // non-basename rule, by its literal first part
+	slow     []int
+}
+
+// isLiteralGlob reports a component path.Match treats as an exact string.
+func isLiteralGlob(s string) bool { return !strings.ContainsAny(s, `*?[\`) }
+
+// globTail returns the literal text after a glob's last wildcard, which any
+// match must end with. It declines bracket classes and escapes, whose literal
+// tail is not the matched text.
+func globTail(s string) (string, bool) {
+	if strings.ContainsAny(s, `[\`) {
+		return "", false
+	}
+	last := strings.LastIndexAny(s, "*?")
+	if last < 0 {
+		return "", false
+	}
+	return s[last+1:], true
+}
+
+// add indexes rules appended at base, the index of the first in Ignore.patterns.
+func (x *ignoreIndex) add(base int, rules []ignoreRule) {
+	put := func(m *map[string][]int, key string, n int) {
+		if *m == nil {
+			*m = make(map[string][]int)
+		}
+		(*m)[key] = append((*m)[key], n)
+	}
+	for k, r := range rules {
+		n := base + k
+		if r.basename {
+			switch p := r.parts[0]; {
+			case isLiteralGlob(p):
+				put(&x.literal, p, n)
+			default:
+				if tail, ok := globTail(p); ok {
+					put(&x.suffix, tail, n)
+				} else {
+					x.slow = append(x.slow, n)
+				}
+			}
+			continue
+		}
+		if r.recursive[0] || !isLiteralGlob(r.parts[0]) {
+			x.slow = append(x.slow, n)
+			continue
+		}
+		put(&x.anchored, r.parts[0], n)
+	}
+}
+
+// candidates lists every rule that could match parts, in no particular order.
+func (x *ignoreIndex) candidates(parts []string) []int {
+	last := parts[len(parts)-1]
+	out := append([]int(nil), x.literal[last]...)
+	for j := 0; j <= len(last); j++ {
+		out = append(out, x.suffix[last[j:]]...)
+	}
+	for _, component := range parts {
+		out = append(out, x.anchored[component]...)
+	}
+	return append(out, x.slow...)
 }
 
 // ignoreRule matches Git's exact endpoint, recursive-glob and excluded-parent
@@ -294,14 +372,20 @@ func NewIgnore(r *Repo) (*Ignore, error) {
 		if err != nil {
 			return nil, err
 		}
-		i.patterns = append(i.patterns, patterns...)
+		i.appendRules(patterns)
 	}
 	patterns, err := hostIgnore(filepath.Join(r.CommonDir, "info", "exclude"), i.fold)
 	if err != nil {
 		return nil, err
 	}
-	i.patterns = append(i.patterns, patterns...)
+	i.appendRules(patterns)
 	return i, nil
+}
+
+// appendRules adds compiled rules and extends the index in step.
+func (i *Ignore) appendRules(rules []ignoreRule) {
+	i.index.add(len(i.patterns), rules)
+	i.patterns = append(i.patterns, rules...)
 }
 
 // Add appends the rules of dir's .gitignore. A walk adds parents before
@@ -326,7 +410,7 @@ func (i *Ignore) addLocked(dir string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	i.patterns = append(i.patterns, patterns...)
+	i.appendRules(patterns)
 	return nil
 }
 
@@ -376,6 +460,25 @@ func (i *Ignore) match(parts []string, dir bool) bool {
 	return false
 }
 
+// matchIndexed is match over the index's candidates, evaluated highest rule
+// first so the last matching pattern still wins.
+func (i *Ignore) matchIndexed(parts []string, dir bool) bool {
+	cand := i.index.candidates(parts)
+	if len(cand) == 0 {
+		return false
+	}
+	slices.Sort(cand)
+	for n := len(cand) - 1; n >= 0; n-- {
+		if n > 0 && cand[n] == cand[n-1] {
+			continue
+		}
+		if i.patterns[cand[n]].matches(parts, dir) {
+			return !i.patterns[cand[n]].include
+		}
+	}
+	return false
+}
+
 // Ignored reports Git-style exclusion, including the rule that excluded parents
 // prevent a descendant's negation from making that descendant visible.
 func (i *Ignore) Ignored(p string, dir bool) bool {
@@ -390,9 +493,9 @@ func (i *Ignore) Ignored(p string, dir bool) bool {
 	defer i.mu.RUnlock()
 	parts := strings.Split(strings.TrimSuffix(p, "/"), "/")
 	for n := 1; n < len(parts); n++ {
-		if i.match(parts[:n], true) {
+		if i.matchIndexed(parts[:n], true) {
 			return true
 		}
 	}
-	return i.match(parts, dir)
+	return i.matchIndexed(parts, dir)
 }
