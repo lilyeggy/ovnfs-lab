@@ -131,10 +131,29 @@ func checkDiscover(t *testing.T, dir string) *Repository {
 		return r
 	case lines[0] == "false" || strings.Contains(stderr, "must be run in a work tree"):
 		want = ErrNoWorkTree
-	case strings.Contains(stderr, "not a git repository"):
-		want = ErrNotRepository
 	case strings.Contains(stderr, "gitfile"):
 		want = ErrInvalidGitfile
+	case strings.Contains(stderr, "not a git repository"):
+		// git reports an invalid gitfile as "not a git repository: <path>".
+		// Discover deliberately distinguishes it (ErrInvalidGitfile); see
+		// the gitfile cases in TestDiscoverValidity.
+		// A gitfile may sit in any ancestor, so walk up to the work tree root.
+		gitfile := false
+		for d := dir; ; d = filepath.Dir(d) {
+			if content, readErr := os.ReadFile(filepath.Join(d, ".git")); readErr == nil &&
+				strings.HasPrefix(strings.TrimSpace(string(content)), "gitdir:") {
+				gitfile = true
+				break
+			}
+			if filepath.Dir(d) == d {
+				break
+			}
+		}
+		if gitfile {
+			want = ErrInvalidGitfile
+		} else {
+			want = ErrNotRepository
+		}
 	case strings.Contains(stderr, "repo version"), strings.Contains(stderr, "repository extension"),
 		strings.Contains(stderr, "invalid value for 'extensions"):
 		want = ErrUnsupportedFormat

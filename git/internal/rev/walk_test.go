@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,13 +89,19 @@ func compareWalks(t *testing.T, g *gitRunner, dir string, src *Source, commits [
 		if strings.Join(gotNames, "\n") != want {
 			t.Errorf("MergeBases(%s, %s) = %v, git %v", a, b, gotNames, strings.Fields(want))
 		}
-		one, _ := g.try(dir, nil, "merge-base", a, b)
+		// With several bases git's single-base output is just one of them
+		// (it is implementation-defined and changes with the commit-graph);
+		// MergeBases above already checks the exact set against --all. Assert
+		// only that MergeBase picks one of that set, which is its contract.
 		base, ok, err := MergeBase(src, ida, idb)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ok && base.String() != one || !ok && one != "" {
-			t.Errorf("MergeBase(%s, %s) = %s %v, git %q", a, b, base, ok, one)
+		if ok != (len(bases) > 0) {
+			t.Errorf("MergeBase(%s, %s): ok=%v but %d bases", a, b, ok, len(bases))
+		}
+		if ok && !slices.Contains(bases, base) {
+			t.Errorf("MergeBase(%s, %s) = %s, not among git's bases %v", a, b, base, strings.Fields(want))
 		}
 	}
 }
