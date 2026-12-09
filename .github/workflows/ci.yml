@@ -40,6 +40,19 @@ jobs:
       - name: release build
         run: go run github.com/goreleaser/goreleaser/v2@v2.20.0 release --snapshot --clean
 
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Machine-checked identity/file-id laws; see proofs/README.md.
+      - name: Z3 identity proofs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/z3"
+          "$RUNNER_TEMP/z3/bin/pip" install --quiet z3-solver==5.5.0.0
+          "$RUNNER_TEMP/z3/bin/python" proofs/identities.py
+
   test:
     strategy:
       fail-fast: false
