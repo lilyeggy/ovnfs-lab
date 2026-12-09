@@ -11,8 +11,26 @@ import (
 )
 
 // utf16Decode decodes little-endian UTF-16, replacing malformed surrogates.
+// Request paths are almost always ASCII, so that case skips the uint16 view
+// and utf16.Decode, and builds the string in one buffer.
 func utf16Decode(b []byte) string {
-	u := make([]uint16, len(b)/2)
+	n := len(b) / 2
+	ascii := true
+	for i := 0; i < n; i++ {
+		if b[2*i] >= utf8.RuneSelf || b[2*i+1] != 0 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		var sb strings.Builder
+		sb.Grow(n)
+		for i := 0; i < n; i++ {
+			sb.WriteByte(b[2*i])
+		}
+		return sb.String()
+	}
+	u := make([]uint16, n)
 	for i := range u {
 		u[i] = binary.LittleEndian.Uint16(b[i*2:])
 	}
@@ -36,25 +54,40 @@ func utf16Append(dst []byte, s string) []byte {
 // utf16Len returns the number of bytes needed to encode s as UTF-16.
 func utf16Len(s string) int {
 	n := 0
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		if s[i] < utf8.RuneSelf {
+			n += 2
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
 		if r > 0xffff {
 			n += 4
 		} else {
 			n += 2
 		}
+		i += size
 	}
 	return n
 }
 
 // smbPath converts an SMB pathname without permitting traversal or named streams.
+// It scans once, treating '/' and '\' alike, and writes the cleaned path into
+// one growable buffer instead of the previous ReplaceAll + Split + Join (three
+// allocations per path on the READDIR/handle-lookup hot path).
 func smbPath(name string) (string, uint32) {
-	if !utf8.ValidString(name) || strings.ContainsRune(name, 0) {
+	if !utf8.ValidString(name) || strings.IndexByte(name, 0) >= 0 {
 		return "", statusObjectNameInvalid
 	}
-	name = strings.ReplaceAll(name, "\\", "/")
-	parts := strings.Split(name, "/")
-	clean := parts[:0]
-	for _, p := range parts {
+	var b strings.Builder
+	b.Grow(len(name))
+	for start := 0; start <= len(name); {
+		end := start
+		for end < len(name) && name[end] != '/' && name[end] != '\\' {
+			end++
+		}
+		p := name[start:end]
+		start = end + 1
 		if p == "" || p == "." {
 			continue
 		}
@@ -71,17 +104,17 @@ func smbPath(name string) (string, uint32) {
 				return "", statusObjectNameInvalid
 			}
 		}
-		if strings.ContainsAny(p, "\"<>|*?") {
-			return "", statusObjectNameInvalid
-		}
-		for _, r := range p {
-			if r < 32 {
+		for i := 0; i < len(p); i++ {
+			if c := p[i]; c < 32 || c == '"' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?' {
 				return "", statusObjectNameInvalid
 			}
 		}
-		clean = append(clean, p)
+		if b.Len() > 0 {
+			b.WriteByte('/')
+		}
+		b.WriteString(p)
 	}
-	return strings.Join(clean, "/"), statusSuccess
+	return b.String(), statusSuccess
 }
 
 // fileAttributes keeps Unix write permissions separate from DOS read-only immutability.
