@@ -43,12 +43,103 @@ type rule struct {
 	glob      *pattern.Glob
 	dirOnly   bool
 	whitelist bool
+	keyKind   ruleKeyKind // how ruleIndex narrows this rule; key may be ""
+	key       string      // the literal basename, suffix, or first component
+}
+
+// ruleKeyKind selects the ruleIndex bucket a rule can match through.
+type ruleKeyKind uint8
+
+const (
+	keySlow     ruleKeyKind = iota // cannot be narrowed by a literal key
+	keyLiteral                     // basename equals key
+	keySuffix                      // basename ends with key
+	keyPath                        // path equals key
+	keyAnchored                    // path starts with component key
+)
+
+// ruleIndex narrows the rules a path can match. Matching every rule against
+// every path is O(paths × rules); on a monorepo with 1000 rules that costs
+// ~3µs per path and dominates an in-memory walk. A basename rule can only
+// match the path's final component, so it is keyed by that component (a
+// literal, or the literal tail after a lone '*'); a path rule matches from
+// the start, so it is keyed by its exact text when literal, else by its
+// literal first component. Rules no key can
+// narrow (**, alternates, bracket classes, escapes, edges without a literal)
+// go in slow and are always tried. Every bucket is a superset of the rules
+// that can match, so the index only skips work, never rules.
+type ruleIndex struct {
+	literal  map[string][]int
+	suffix   map[string][]int
+	path     map[string][]int
+	anchored map[string][]int
+	slow     []int
+}
+
+// add indexes r, the rule at position n.
+func (x *ruleIndex) add(n int, r rule) {
+	put := func(m *map[string][]int, key string) {
+		if *m == nil {
+			*m = make(map[string][]int)
+		}
+		(*m)[key] = append((*m)[key], n)
+	}
+	switch r.keyKind {
+	case keyLiteral:
+		put(&x.literal, r.key)
+	case keySuffix:
+		put(&x.suffix, r.key)
+	case keyPath:
+		put(&x.path, r.key)
+	case keyAnchored:
+		put(&x.anchored, r.key)
+	default:
+		x.slow = append(x.slow, n)
+	}
+}
+
+// indexKey reports how a compiled rule with source actual can be narrowed.
+// It declines any form whose matched text a literal key would not predict.
+func indexKey(actual string, basenameOnly bool) (ruleKeyKind, string) {
+	if strings.ContainsAny(actual, `{[\\`) {
+		return keySlow, ""
+	}
+	if basenameOnly {
+		component, ok := strings.CutPrefix(actual, "**/")
+		if !ok || component == "" || strings.IndexByte(component, '/') >= 0 {
+			return keySlow, ""
+		}
+		if !strings.ContainsAny(component, "*?") {
+			return keyLiteral, component
+		}
+		if last := strings.LastIndexAny(component, "*?"); last == 0 &&
+			strings.Count(component, "*") == 1 && !strings.Contains(component, "?") {
+			return keySuffix, component[1:]
+		}
+		return keySlow, ""
+	}
+	if !strings.ContainsAny(actual, "*?") {
+		return keyPath, actual
+	}
+	if strings.HasPrefix(actual, "**/") {
+		return keySlow, ""
+	}
+	first := actual
+	if i := strings.IndexByte(first, '/'); i >= 0 {
+		first = first[:i]
+	}
+	if first == "" || strings.ContainsAny(first, "*?") {
+		return keySlow, ""
+	}
+	return keyAnchored, first
 }
 
 // ignoreFile is the compiled rule list of one ignore file.
 type ignoreFile struct {
 	rules    []rule
-	anchored bool // some rule needs the full path, not just the basename
+	anchored bool      // some rule needs the full path, not just the basename
+	slow     int       // rules indexKey could not narrow
+	index    ruleIndex // nil maps/slow until indexed; empty means no rules
 }
 
 // ruleOptions is the glob dialect of gitignore rules: an unclosed '[' is a
@@ -86,14 +177,64 @@ func parseIgnore(ctx context.Context, data []byte, keep func(line string) bool) 
 			continue
 		}
 		if r, ok := parseRule(line); ok {
-			f.rules = append(f.rules, r)
-			f.anchored = f.anchored || !r.glob.BasenameOnly()
+			f.add(r)
 		}
 	}
 	if len(f.rules) == 0 {
 		return nil
 	}
+	// Build the index only when it can skip many more rules than it adds as
+	// always-checked slow ones; otherwise scanning linearly is cheaper.
+	if len(f.rules) > indexMinRules && len(f.rules)-f.slow > f.slow {
+		f.buildIndex()
+	}
 	return f
+}
+
+// indexMinRules is where indexing beats scanning. A linear scan costs about
+// 3 ns per rule, while gathering the index candidates costs about 150 ns in
+// map lookups; below this count scanning is faster.
+const indexMinRules = 64
+
+// add appends r.
+func (f *ignoreFile) add(r rule) {
+	f.rules = append(f.rules, r)
+	f.anchored = f.anchored || !r.glob.BasenameOnly()
+	if r.keyKind == keySlow {
+		f.slow++
+	}
+}
+
+// buildIndex records the bucket each rule can match through.
+func (f *ignoreFile) buildIndex() {
+	var literal, suffix, path, anchored int
+	for i := range f.rules {
+		switch f.rules[i].keyKind {
+		case keyLiteral:
+			literal++
+		case keySuffix:
+			suffix++
+		case keyPath:
+			path++
+		case keyAnchored:
+			anchored++
+		}
+	}
+	if literal > 0 {
+		f.index.literal = make(map[string][]int, literal)
+	}
+	if suffix > 0 {
+		f.index.suffix = make(map[string][]int, suffix)
+	}
+	if path > 0 {
+		f.index.path = make(map[string][]int, path)
+	}
+	if anchored > 0 {
+		f.index.anchored = make(map[string][]int, anchored)
+	}
+	for n := range f.rules {
+		f.index.add(n, f.rules[n])
+	}
 }
 
 // parseRule ports GitignoreBuilder::add_line.
@@ -137,6 +278,7 @@ func parseRule(line string) (rule, bool) {
 		return r, false
 	}
 	r.glob = g
+	r.keyKind, r.key = indexKey(actual, g.BasenameOnly())
 	return r, true
 }
 
@@ -144,19 +286,136 @@ func parseRule(line string) (rule, bool) {
 // to the ignore file's directory.
 func (f *ignoreFile) match(path string, isDir bool) matchResult {
 	base := path[strings.LastIndexByte(path, '/')+1:]
-	for i := len(f.rules) - 1; i >= 0; i-- {
-		r := &f.rules[i]
-		if r.dirOnly && !isDir {
-			continue
-		}
-		if r.glob.MatchBase(path, base) {
-			if r.whitelist {
-				return matchWhitelist
+	if !f.hasIndex() {
+		// A rule list wrapped outside parseIgnore (loadAncestorIgnore's
+		// single-rule decision) is too small to index.
+		for i := len(f.rules) - 1; i >= 0; i-- {
+			if f.matches(i, path, base, isDir) {
+				return f.decision(i)
 			}
-			return matchIgnore
+		}
+		return matchNone
+	}
+	// Buckets partition the rules and each bucket's indices ascend, so merging
+	// them from the highest index down preserves last-match-wins while stopping
+	// at the first match, as the linear scan does.
+	var buckets [maxMatchBuckets]matchBucket
+	n, overflow := 0, false
+	add := func(idxs []int) {
+		if len(idxs) == 0 {
+			return
+		}
+		if n == len(buckets) {
+			overflow = true
+			return
+		}
+		buckets[n] = matchBucket{idxs: idxs, pos: len(idxs) - 1}
+		n++
+	}
+	add(f.index.literal[base])
+	add(f.index.path[path])
+	for j := 0; j <= len(base); j++ {
+		add(f.index.suffix[base[j:]])
+	}
+	for rest := path; ; {
+		component := rest
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			component, rest = rest[:i], rest[i+1:]
+		} else {
+			rest = ""
+		}
+		add(f.index.anchored[component])
+		if rest == "" {
+			break
 		}
 	}
-	return matchNone
+	add(f.index.slow)
+	if overflow {
+		// More candidate buckets than the stack array holds (a very long path
+		// with many distinct suffix keys): take the highest matching index.
+		best := -1
+		consider := func(idxs []int) {
+			for _, i := range idxs {
+				if i > best && f.matches(i, path, base, isDir) {
+					best = i
+				}
+			}
+		}
+		consider(f.index.literal[base])
+		consider(f.index.path[path])
+		for j := 0; j <= len(base); j++ {
+			consider(f.index.suffix[base[j:]])
+		}
+		for rest := path; ; {
+			component := rest
+			if i := strings.IndexByte(rest, '/'); i >= 0 {
+				component, rest = rest[:i], rest[i+1:]
+			} else {
+				rest = ""
+			}
+			consider(f.index.anchored[component])
+			if rest == "" {
+				break
+			}
+		}
+		consider(f.index.slow)
+		if best < 0 {
+			return matchNone
+		}
+		return f.decision(best)
+	}
+	for {
+		best, at := -1, -1
+		for k := range n {
+			if p := buckets[k].pos; p >= 0 {
+				if i := buckets[k].idxs[p]; i > best {
+					best, at = i, k
+				}
+			}
+		}
+		if at < 0 {
+			return matchNone
+		}
+		if f.matches(best, path, base, isDir) {
+			return f.decision(best)
+		}
+		buckets[at].pos--
+	}
+}
+
+// maxMatchBuckets bounds the candidate bucket list merged per match. Beyond
+// it (a path with more distinct suffix keys than this), match falls back to
+// scanning every candidate.
+const maxMatchBuckets = 32
+
+// matchBucket is one ascending rule-index bucket and the position of its next
+// (highest) unevaluated rule.
+type matchBucket struct {
+	idxs []int
+	pos  int
+}
+
+// hasIndex reports whether parseIgnore indexed the rules.
+func (f *ignoreFile) hasIndex() bool {
+	return len(f.index.literal) != 0 || len(f.index.suffix) != 0 ||
+		len(f.index.path) != 0 || len(f.index.anchored) != 0 || len(f.index.slow) != 0
+}
+
+// matches reports whether rule i matches path, whose final component is base.
+func (f *ignoreFile) matches(i int, path, base string, isDir bool) bool {
+	r := &f.rules[i]
+	if r.dirOnly && !isDir {
+		return false
+	}
+	return r.glob.MatchBase(path, base)
+}
+
+// decision returns rule i's verdict.
+func (f *ignoreFile) decision(i int) matchResult {
+	if f.rules[i].whitelist {
+		return matchWhitelist
+	}
+	return matchIgnore
 }
 
 // matchPathOrParents ports Gitignore::matched_path_or_any_parents for a
