@@ -155,6 +155,7 @@ func (o *oracle) gitList(dir string, env map[string]string, args ...string) ([]l
 	}
 	var out []listed
 	fields := strings.Split(r.out, "\x00")
+	root := filepath.Clean(o.root) + string(filepath.Separator)
 	for i := 0; i+2 < len(fields); i += 3 {
 		l := listed{Scope: fields[i]}
 		if file, ok := strings.CutPrefix(fields[i+1], "file:"); ok {
@@ -162,6 +163,12 @@ func (o *oracle) gitList(dir string, env map[string]string, args ...string) ([]l
 				file = filepath.Join(dir, file)
 			}
 			l.File = filepath.Clean(file)
+			// Apple's git reads a compiled-in system config even when
+			// GIT_CONFIG_SYSTEM is set. That host state is outside the
+			// scenario; only compare files the test created under root.
+			if !strings.HasPrefix(l.File, root) {
+				continue
+			}
 		}
 		l.Key, l.Value, l.HasValue = strings.Cut(fields[i+2], "\n")
 		out = append(out, l)

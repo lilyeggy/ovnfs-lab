@@ -160,6 +160,17 @@ func TestIncludesMatchGit(t *testing.T) {
 			if err := os.WriteFile(local, append(slices.Clip(base), extra...), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			if name == "worktree" {
+				// includeIf worktree: conditions were added after git 2.50.
+				// Older git treats the keyword as unknown and false, so it
+				// cannot be an oracle for a tree this loader follows.
+				gitEnv := map[string]string{"GIT_DIR": r.gitDir}
+				maps0.Copy(gitEnv, countEnv)
+				list, res := o.gitList(r.top, gitEnv)
+				if res.code == 0 && !slices.ContainsFunc(list, func(l listed) bool { return l.Key == "t.wt" }) {
+					t.Skip("host git does not implement includeIf worktree: conditions")
+				}
+			}
 			o.compareRepo(t, r, countEnv)
 			want, ok := included[name]
 			if !ok {

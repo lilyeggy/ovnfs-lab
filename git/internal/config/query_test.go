@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"math"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -39,6 +40,18 @@ func TestQueriesMatchGit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// git 2.50 changed the underflow bound from -max to -max-1, so the
+	// minimum int value parses there but is "out of range" on older hosts.
+	// ovnfs follows 2.50+ (the project targets 2.56); probe the host once.
+	minInt := func() bool {
+		dir := t.TempDir()
+		f := filepath.Join(dir, "config")
+		if r := o.git(dir, nil, "config", "-f", f, "v.k", "-8589934592g"); r.code != 0 {
+			return false
+		}
+		return o.git(dir, nil, "config", "-f", f, "--int", "v.k").code == 0
+	}()
 
 	keys := []string{"Multi.Sub.Sect.KEY", "multi.sub.sect.key", "MULTI.Sub.Sect.Key", "legacy.sub.key", "legacy.Sub.key", "nosuch.key", "p.opt"}
 	for i := range typedValues {
@@ -84,7 +97,13 @@ func TestQueriesMatchGit(t *testing.T) {
 			check("--bool", ask("--bool"), strconv.FormatBool(bv), found, err)
 
 			iv, found, err := cfg.Int(key)
-			check("--int", ask("--int"), strconv.FormatInt(iv, 10), found, err)
+			ires := ask("--int")
+			if !minInt && ires.code != 0 && err == nil && iv == math.MinInt64 {
+				// The host predates git 2.50's -max-1 underflow bound;
+				// ovnfs deliberately follows the newer rule.
+			} else {
+				check("--int", ires, strconv.FormatInt(iv, 10), found, err)
+			}
 
 			pv, found, err := cfg.Path(key)
 			pres := ask("--path")

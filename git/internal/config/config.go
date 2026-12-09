@@ -219,9 +219,8 @@ func (c *Config) Int(key string) (value int64, found bool, err error) {
 }
 
 // Path returns key's last value as a pathname, like `git config --path`:
-// "~/" and "~user/" are expanded, and an entry prefixed ":(optional)" whose
-// path does not exist is skipped as if unset. Every value of key must
-// expand; "%(prefix)/" values fail with ErrPrefixUnsupported.
+// "~/" and "~user/" are expanded; pathspec magic is not interpreted. Every
+// value of key must expand; "%(prefix)/" values fail with ErrPrefixUnsupported.
 func (c *Config) Path(key string) (value string, found bool, err error) {
 	for _, j := range c.index[lookupKey(key)] {
 		e := c.entries[j]

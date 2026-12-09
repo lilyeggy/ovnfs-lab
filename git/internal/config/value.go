@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"os/user"
 	"runtime"
 	"strings"
@@ -158,19 +157,13 @@ func expandTilde(p string, env func(string) (string, bool)) (string, error) {
 	return home + "/" + rest, nil
 }
 
-// expandPath interprets a pathname-typed value: tilde expansion plus the
-// ":(optional)" prefix, for which exists reports false when the named path
-// does not exist (git then treats the variable as unset).
+// expandPath interprets a pathname-typed value: git config --path expands a
+// leading "~" and otherwise returns the value unchanged. It does not interpret
+// pathspec magic such as ":(optional)".
 func expandPath(value string, env func(string) (string, bool)) (p string, exists bool, err error) {
-	rest, optional := strings.CutPrefix(value, ":(optional)")
-	p, err = expandTilde(rest, env)
+	p, err = expandTilde(value, env)
 	if err != nil {
 		return "", false, err
-	}
-	if optional {
-		if _, err := os.Stat(p); err != nil {
-			return "", false, nil
-		}
 	}
 	return p, true, nil
 }
