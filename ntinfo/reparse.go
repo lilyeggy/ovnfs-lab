@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // ReparseTagSymlink is IO_REPARSE_TAG_SYMLINK.
@@ -68,6 +69,9 @@ func MountRelative(target, link string, roots []string) string {
 // the NT substitute name Windows resolves (\??\C:\x, \??\UNC\srv\share) and
 // their usual form as print name; other targets use one name for both.
 func SymlinkReparse(target string) ([]byte, error) {
+	if err := checkTarget("symlink", target); err != nil {
+		return nil, err
+	}
 	print := strings.ReplaceAll(target, "/", "\\")
 	substitute := print
 	switch {
@@ -108,6 +112,9 @@ func SymlinkReparse(target string) ([]byte, error) {
 // NUL-terminated. Junctions cannot name relative or network targets; those
 // fail with [fs.ErrInvalid].
 func JunctionReparse(target string) ([]byte, error) {
+	if err := checkTarget("junction", target); err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(target, "//?/") {
 		target = target[4:]
 	}
@@ -133,6 +140,54 @@ func JunctionReparse(target string) ([]byte, error) {
 		b = binary.LittleEndian.AppendUint16(b, 0)
 	}
 	return b, nil
+}
+
+// ntCanonical maps Windows' several spellings of a device-rooted path onto the
+// POSIX-style target the daemon stores. A substitute name uses \??\ for the NT
+// device directory; Win32 clients write \\?\ or \\.\; the decoder has always
+// dropped \??\, and it must drop the others the same way so that a parsed
+// target re-encodes to itself instead of shrinking by one prefix per trip.
+func ntCanonical(target string) string {
+	for {
+		next := target
+		switch {
+		case strings.HasPrefix(next, "/??/UNC/"), strings.HasPrefix(next, "//?/UNC/"), strings.HasPrefix(next, "//./UNC/"):
+			next = "//" + next[8:]
+		case strings.HasPrefix(next, "/??/"), strings.HasPrefix(next, "//?/"), strings.HasPrefix(next, "//./"):
+			next = next[4:]
+		}
+		if next == target {
+			return target
+		}
+		target = next
+	}
+}
+
+// checkTarget rejects a target no reparse buffer can carry: the bytes must be
+// valid UTF-8 (Windows stores UTF-16, so invalid bytes would come back as
+// U+FFFD), and NUL terminates the NT name. A bare device prefix canonicalizes
+// to the empty string and is rejected here too. The decoder rejects these, so
+// the encoder must not store a link it cannot read back.
+func checkTarget(kind, target string) error {
+	if target == "" || strings.ContainsRune(target, 0) || !utf8.ValidString(target) || storedTarget(target) == "" {
+		return fmt.Errorf("ntinfo: invalid %s target %q: %w", kind, target, fs.ErrInvalid)
+	}
+	return nil
+}
+
+// storedTarget is the POSIX-style target ParseSymlinkReparse returns for the
+// buffer SymlinkReparse builds from target. A bare device prefix encodes a
+// substitute name that decodes to nothing, so the encoder refuses it.
+func storedTarget(target string) string {
+	switch {
+	case strings.HasPrefix(target, "//?/"), strings.HasPrefix(target, "//./"):
+		target = `\??\` + strings.ReplaceAll(target[4:], "/", "\\")
+	case strings.HasPrefix(target, "//"):
+		target = `\??\UNC\` + strings.ReplaceAll(target[2:], "/", "\\")
+	default:
+		target = strings.ReplaceAll(target, "/", "\\")
+	}
+	return ntCanonical(strings.ReplaceAll(target, "\\", "/"))
 }
 
 // ParseSymlinkReparse decodes an IO_REPARSE_TAG_SYMLINK buffer (header included)
@@ -165,12 +220,7 @@ func ParseSymlinkReparse(b []byte) (string, error) {
 	for i := range u {
 		u[i] = binary.LittleEndian.Uint16(b[names+off+2*i:])
 	}
-	target := strings.ReplaceAll(string(utf16.Decode(u)), "\\", "/")
-	if strings.HasPrefix(target, "/??/UNC/") {
-		target = "//" + target[8:]
-	} else {
-		target = strings.TrimPrefix(target, "/??/")
-	}
+	target := ntCanonical(strings.ReplaceAll(string(utf16.Decode(u)), "\\", "/"))
 	if target == "" || strings.ContainsRune(target, 0) || tag == ReparseTagMountPoint && !IsAbs(target) {
 		return "", fmt.Errorf("ntinfo: invalid symlink target: %w", fs.ErrInvalid)
 	}
