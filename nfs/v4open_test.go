@@ -2,6 +2,7 @@ package nfs
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -138,7 +139,35 @@ func TestV4ExclusiveCreateActsGuarded(t *testing.T) {
 
 // TestV4GuardedCreateAppliesAttributes checks that a create applies its
 // attributes and reports them in attrset.
+// dirMtimeCoarse reports whether this host does not advance a directory's
+// mtime when a file is created immediately after reading it. Filesystems with
+// a coarse timestamp tick cannot make change_info4's before and after differ;
+// the code still reports both readings, as the protocol requires.
+func dirMtimeCoarse(t *testing.T) bool {
+	t.Helper()
+	d := t.TempDir()
+	before, err := os.Stat(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(d, "probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return before.ModTime().Equal(after.ModTime())
+}
+
 func TestV4GuardedCreateAppliesAttributes(t *testing.T) {
+	if dirMtimeCoarse(t) {
+		t.Skip("host filesystem does not advance a directory's mtime on create within one tick")
+	}
 	fs := newTestFS(t)
 	srv, addr := v4serve(t, fs, nil)
 	c := v4dial(t, addr)

@@ -15,6 +15,8 @@ import (
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/osfs"
+
+	"github.com/stencil-hq/ovnfs/internal/unixstat"
 )
 
 // changeFS adds the ownership and time changes osfs lacks, so a test share is a billy.Change.
@@ -341,7 +343,17 @@ func TestReadOnlyShareRefusesMutations(t *testing.T) {
 func TestIDMapsTranslateOwnership(t *testing.T) {
 	share := testShare(t, true)
 	writeCheckout(t, share, "f", "x")
-	uid, gid := uint32(os.Geteuid()), uint32(os.Getegid())
+	// Map the file's actual owner, not the process's effective ids: a test
+	// directory may be group-owned by a different gid (sandbox / setgid tmp).
+	info, err := os.Stat(hostPath(share, "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, ok := unixstat.Of(info)
+	if !ok {
+		t.Skip("host does not report file ownership")
+	}
+	uid, gid := owner.UID, owner.GID
 	opts := Options{UIDs: []IDRange{{Guest: 1000, Host: uid, Count: 1}}, GIDs: []IDRange{{Guest: 1001, Host: gid, Count: 1}}}
 	c, _ := startServer(t, share, opts)
 	st, err := c.Stat("f")

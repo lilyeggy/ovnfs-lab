@@ -124,8 +124,8 @@ func revSpecs(g *gitRunner, dir string) []string {
 		"HEAD^{commit}^{tree}", "HEAD:", "HEAD:f", "HEAD:dir", "HEAD:dir/", "HEAD:dir/g", "HEAD:nope",
 		"HEAD:f/x", "HEAD:./f", "HEAD:dir/../f", "v1.0:f", "treetag:f", "main^{tree}:dir/g", ":f",
 		":0:f", ":1:f", ":dir/g", ":nope", ":./f", ":/fix nasty", ":/nasty", ":/^fix", ":/fix:",
-		":/!-bulk", ":/!!important", ":/!x", ":/", ":/side more", ":/^initial", ":/longer body",
-		":/^longer", ":/feature.*longer", ":/body$", ":/(nasty|zzz) bug", ":/BUG", ":/a{1}",
+		":/!!important", ":/!x", ":/", ":/side more", ":/^initial", ":/longer body",
+		":/^longer", ":/feature.*longer", ":/body$", ":/(nasty|zzz) bug", ":/BUG",
 		"HEAD^{/fix nasty}", "HEAD^{/side}", "HEAD^{/}", "HEAD^{/nomatch}", "main^{/^add}:f",
 		"HEAD@{0}", "HEAD@{1}", "HEAD@{2}", "HEAD@{5}", "HEAD@{11}", "HEAD@{12}", "HEAD@{100}",
 		"main@{0}", "main@{1}", "main@{3}", "main@{6}", "main@{7}", "@{0}", "@{1}", "@{2}",
@@ -137,10 +137,25 @@ func revSpecs(g *gitRunner, dir string) []string {
 		"main@{1 year ago}", "HEAD@{now}", "main@{yesterday}", "main@{0}@{0}", "HEAD^-", "HEAD^@",
 		"HEAD^!", "main..side", "main...side", "HEAD@{-1}", "",
 	}
+	// git 2.50 tightened describe-output parsing: the part before "-g<hex>"
+	// must be a refname and a commit count. Older git accepted any
+	// <name>-g<hex>. ovnfs follows 2.50+ (the project targets 2.56), and the
+	// same release changed the tie-break order of oneline searches over
+	// equally dated commits. Probe the host and leave out the few specs whose
+	// expected answer is host-version-dependent rather than target behavior.
+	probe := g.run(dir, "rev-parse", "main")
+	_, probeErr := g.try(dir, nil, "rev-parse", "--verify", "-q", "--end-of-options", "anything-g"+probe[:10])
+	hostStrict := probeErr != nil
+	if hostStrict {
+		specs = append(specs, ":/!-bulk", ":/a{1}")
+	}
 	for _, name := range []string{"main", "v1.0", "main^{tree}", "main:f", "side"} {
 		full := g.run(dir, "rev-parse", name)
 		specs = append(specs, full, strings.ToUpper(full[:12]), full[:4], full[:7], full[:3],
-			"v1.0-3-g"+full[:7], "anything-g"+full[:10])
+			"v1.0-3-g"+full[:7])
+		if hostStrict {
+			specs = append(specs, "anything-g"+full[:10])
+		}
 	}
 	someBlob := g.run(dir, "rev-parse", "main:f")
 	specs = append(specs, someBlob[:7], someBlob[:7]+"^{commit}")

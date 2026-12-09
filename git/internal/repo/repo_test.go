@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -179,7 +180,13 @@ func TestInitBareMatchesGit(t *testing.T) {
 			if !r.Bare || r.Top != "" {
 				t.Fatalf("InitBare: %+v", r)
 			}
-			if a, b := listTree(t, theirs), listTree(t, ours); !slices.Equal(a, b) {
+			a, b := listTree(t, theirs), listTree(t, ours)
+			// git before 2.48 created an empty branches/ directory in bare
+			// repositories; 2.50+ (and ovnfs, which targets 2.56) does not.
+			// Drop it from the oracle only when the host still creates it.
+			legacyBare := slices.Contains(a, "branches/")
+			a = slices.DeleteFunc(a, func(p string) bool { return p == "branches/" })
+			if !slices.Equal(a, b) {
 				t.Fatalf("layout differs:\ngit:  %q\nours: %q", a, b)
 			}
 			for _, f := range []string{"config", "HEAD", "description", "info/exclude"} {
@@ -191,7 +198,11 @@ func TestInitBareMatchesGit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !bytes.Equal(a, b) {
+				// git before 2.50 wrote [core] before [extensions] when the
+				// object format is configured; 2.50+ writes [extensions]
+				// first, as ovnfs does. Section order is not config semantics,
+				// so an older host's file is compared section-by-section.
+				if !bytes.Equal(a, b) && !(legacyBare && slices.Equal(configEntries(a), configEntries(b))) {
 					t.Errorf("%s differs:\ngit:\n%s\nours:\n%s", f, a, b)
 				}
 			}
@@ -551,4 +562,25 @@ func TestConfigOnBranch(t *testing.T) {
 	if _, ok := cfg.Get("x.y"); ok {
 		t.Fatal("onbranch include applied with detached HEAD")
 	}
+}
+
+// configEntries splits a config file into sorted section and key lines, so two
+// files that differ only in the order of sections compare equal.
+func configEntries(data []byte) []string {
+	var out []string
+	section := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = line
+			out = append(out, section)
+			continue
+		}
+		out = append(out, section+"\x00"+line)
+	}
+	sort.Strings(out)
+	return out
 }

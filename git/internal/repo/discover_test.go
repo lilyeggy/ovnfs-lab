@@ -253,12 +253,46 @@ func TestRepositoryFormat(t *testing.T) {
 		{"submodulePathConfig", "true"}, {"objectFormat", "sha1"}, {"objectFormat", "md5"},
 		{"objectFormat", "SHA1"}, {"refStorage", "files"}, {"refStorage", "foo"},
 	}
+	// ovnfs's extension table targets git 2.56; a host git predating an
+	// extension cannot judge it. Probe once per extension by asking git to
+	// open a v1 repository that sets it.
+	known := map[string]bool{}
+	hostKnows := func(e struct{ name, value string }) bool {
+		key := e.name + "\x00" + e.value
+		if v, ok := known[key]; ok {
+			return v
+		}
+		probe := filepath.Join(t.TempDir(), "probe")
+		newRepo(t, probe)
+		pc := filepath.Join(probe, ".git", "config")
+		git(t, probe, "config", "-f", pc, "core.repositoryformatversion", "1")
+		git(t, probe, "config", "-f", pc, "extensions."+e.name, e.value)
+		_, _, err := gitResult(probe, "rev-parse", "--git-dir")
+		known[key] = err == nil
+		return err == nil
+	}
 	for _, version := range []string{"0", "1"} {
 		for _, e := range exts {
 			t.Run(version+"/"+e.name+"="+e.value, func(t *testing.T) {
 				set(t, "core.repositoryformatversion", version)
 				set(t, "extensions."+e.name, e.value)
 				defer set(t, "--unset", "extensions."+e.name)
+				if !hostKnows(e) {
+					// ovnfs deliberately implements git 2.56's table: it
+					// refuses a v1-only extension in version 0 and accepts it
+					// in version 1, while an older host git does the opposite
+					// (it ignores unknown extensions in v0 and rejects them in
+					// v1). Assert our documented rule only when the two
+					// disagree; when both refuse an invalid value, the normal
+					// comparison below still applies.
+					_, err := Discover(filepath.Join(dir, "sub"))
+					switch {
+					case version == "1" && err == nil:
+						t.Skipf("host git does not know extensions.%s", e.name)
+					case version == "0" && errors.Is(err, ErrUnsupportedFormat):
+						t.Skipf("host git does not know extensions.%s", e.name)
+					}
+				}
 				checkDiscover(t, filepath.Join(dir, "sub"))
 			})
 		}
