@@ -11,9 +11,9 @@ require (
 	github.com/jotaen/kong-completion v0.0.15
 	github.com/klauspost/compress v1.20.5
 	github.com/posener/complete v1.2.3
-	github.com/willscott/go-nfs-client v0.0.0-20240104095149-b44639837b00
+	github.com/willscott/go-nfs-client v0.0.1
 	github.com/winfsp/go-winfsp v1.0.7-0.20261009171518-5c41ad41b7a6
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0
 	gopkg.in/yaml.v3 v3.0.1
 )
