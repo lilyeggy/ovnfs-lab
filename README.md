@@ -1,5 +1,21 @@
 # ovnfs
 
+## About ovnfs-lab
+
+This repository is a research fork of [stencil-hq/ovnfs](https://github.com/stencil-hq/ovnfs)
+(MIT licensed), based on the v0.13.1 source drop. It is a personal study of how
+an agent-facing filesystem behaves under load and under adversarial input.
+
+Main directions of change:
+
+- **Ignore-rule indexing** — index ignore rules instead of scanning every rule per path.
+- **SMB and path performance** — single-pass path normalization with a UTF-16 fast path.
+- **Fixes** — reparse-target validation, rule-predicate parsing, `--path` `:(optional)` handling, git merge-marker edge cases.
+- **Tests and proofs** — property, exhaustive and fuzz coverage for core invariants, plus benchmark sweeps across previously unmeasured packages.
+
+The upstream `LICENSE` and copyright notice are kept unchanged. Everything below
+this section is upstream documentation.
+
 [![ci](https://github.com/stencil-hq/ovnfs/actions/workflows/ci.yml/badge.svg)](https://github.com/stencil-hq/ovnfs/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/stencil-hq/ovnfs.svg)](https://pkg.go.dev/github.com/stencil-hq/ovnfs)
 
